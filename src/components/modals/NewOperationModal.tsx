@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Operation, StockPosition, Broker } from '../../types/portfolio';
-import { formatEUR, formatNumber, roundEUR } from '../../utils/formatters';
+import { formatEUR, formatNumber, roundEUR, calculateSaleCostBasis, getPositionPmcWithCommValue } from '../../utils/formatters';
 import { POPULAR_MARKET_STOCKS } from '../../data/marketDatabase';
 import {
   X,
@@ -149,11 +149,20 @@ export function NewOperationModal({
     p => p.symbol.toUpperCase() === symbol.trim().toUpperCase()
   );
 
-  // Estimación de plusvalía / minusvalía si es venta
-  const buyRefPrice = currentHolding?.buyPrice || 0;
-  const costBasis = numShares * buyRefPrice;
-  const netProceeds = numShares * numPrice - numCommission;
-  const estimatedGainEUR = costBasis > 0 ? netProceeds - costBasis : (numPrice - buyRefPrice) * numShares - numCommission;
+  // Estimación de plusvalía / minusvalía si es venta (con comisiones de compra y FIFO idénticos a Cartera Cerrada)
+  const { costBasis, avgCostPerShare } = calculateSaleCostBasis({
+    symbol,
+    sharesToSell: numShares,
+    currentHolding,
+    allOperations,
+    excludeSaleOperationId: isEditing && operationToEdit?.type === 'Venta' ? operationToEdit.id : undefined,
+  });
+  const effectivePmc = getPositionPmcWithCommValue(currentHolding) || avgCostPerShare;
+  const grossSaleEUR = roundEUR(numShares * numPrice);
+  const netProceeds = Number((grossSaleEUR - numCommission).toFixed(2));
+  const estimatedGainEUR = costBasis > 0
+    ? Number((netProceeds - costBasis).toFixed(2))
+    : Number((grossSaleEUR - numCommission).toFixed(2));
   const estimatedGainPercent = costBasis > 0 ? (estimatedGainEUR / costBasis) * 100 : 0;
   const isOverSelling = type === 'Venta' && currentHolding && numShares > currentHolding.shares;
 
@@ -297,7 +306,7 @@ export function NewOperationModal({
                 <option value="">-- Elige una acción de tu cartera --</option>
                 {availablePositions.map(pos => (
                   <option key={pos.id} value={pos.symbol}>
-                    {pos.company} ({pos.symbol}) — {pos.shares} títulos disponibles (Coste medio: {formatNumber(pos.buyPrice)} €)
+                    {pos.company} ({pos.symbol}) — {pos.shares} títulos disponibles (Coste medio c/com: {formatNumber(getPositionPmcWithCommValue(pos))} €)
                   </option>
                 ))}
               </select>
@@ -314,7 +323,7 @@ export function NewOperationModal({
                   <span className="text-amber-300 font-bold font-mono">{currentHolding.shares} títulos en cartera</span>
                 </div>
                 <span className="text-[11px] text-slate-400">
-                  Precio medio compra: <strong className="text-white font-mono">{formatNumber(currentHolding.buyPrice)} €</strong>
+                  PMC con comisiones: <strong className="text-white font-mono">{formatNumber(effectivePmc)} €</strong>
                 </span>
               </div>
 
@@ -530,13 +539,21 @@ export function NewOperationModal({
           </div>
 
           {/* Total Preview */}
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex justify-between items-center text-xs">
-            <span className="text-slate-400 font-medium">
-              {type === 'Compra' ? 'Importe Total de Compra Estimado:' : 'Importe Bruto de Venta Estimado:'}
-            </span>
-            <span className={`font-bold text-base font-mono ${type === 'Compra' ? 'text-emerald-400' : 'text-amber-400'}`}>
-              {formatEUR(totalEUR)}
-            </span>
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1 text-xs">
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 font-medium">
+                {type === 'Compra' ? 'Importe Total de Compra Estimado:' : 'Importe Bruto de Venta Estimado:'}
+              </span>
+              <span className={`font-bold text-base font-mono ${type === 'Compra' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {formatEUR(totalEUR)}
+              </span>
+            </div>
+            {type === 'Venta' && numCommission > 0 && numShares > 0 && numPrice > 0 && (
+              <div className="flex justify-between items-center text-[11px] text-slate-400 pt-1 border-t border-slate-800/70">
+                <span>Neto tras comisión ({formatEUR(numCommission)}):</span>
+                <span className="font-mono font-semibold text-slate-200">{formatEUR(netProceeds)}</span>
+              </div>
+            )}
           </div>
 
           {/* Acción directa: Registrar dividendo de esta empresa */}

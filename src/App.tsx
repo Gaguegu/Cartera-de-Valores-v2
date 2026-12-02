@@ -46,7 +46,7 @@ import { UpdateNotificationBanner } from './components/UpdateNotificationBanner'
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { useAppSecurity } from './hooks/useAppSecurity';
 import { AppPortfolioBackupData } from './utils/cryptoService';
-import { parseYearFromDate } from './utils/formatters';
+import { parseYearFromDate, calculateSaleCostBasis } from './utils/formatters';
 import { fetchBatchQuotes, fetchQuoteOnline, fetchLiveFxRates, getStoredFxRates } from './services/quotesService';
 import { CheckCircle2, AlertTriangle, Sparkles } from 'lucide-react';
 
@@ -1110,6 +1110,19 @@ export default function App() {
       if (opData.type === 'Venta') {
         const year = parseYearFromDate(opData.date);
         const existingPos = positions.find(p => p.symbol.toUpperCase() === cleanSymbol);
+        const { costBasis, avgCostPerShare } = calculateSaleCostBasis({
+          symbol: cleanSymbol,
+          sharesToSell: opData.shares,
+          currentHolding: existingPos,
+          allOperations: nextOperations,
+          excludeSaleOperationId: opId,
+        });
+        const grossSale = Number((opData.shares * opData.price).toFixed(2));
+        const netProceeds = Number((grossSale - opCommission).toFixed(2));
+        const gainEUR = costBasis > 0
+          ? Number((netProceeds - costBasis).toFixed(2))
+          : Number(((opData.price - avgCostPerShare) * opData.shares - opCommission).toFixed(2));
+        const gainPercent = costBasis > 0 ? (gainEUR / costBasis) * 100 : 0;
 
         setClosedPositions(prev =>
           prev.map(c => {
@@ -1117,18 +1130,6 @@ export default function App() {
               c.operationId === opId ||
               (c.symbol.toUpperCase() === cleanSymbol && c.saleDate === opData.date)
             ) {
-              const bPrice =
-                typeof c.buyPrice === 'number' && c.buyPrice > 0
-                  ? c.buyPrice
-                  : (existingPos?.buyPrice || 0);
-              const costBasis = opData.shares * bPrice;
-              const netProceeds = opData.shares * opData.price - opCommission;
-              const gainEUR =
-                costBasis > 0
-                  ? netProceeds - costBasis
-                  : (opData.price - bPrice) * opData.shares - opCommission;
-              const gainPercent = costBasis > 0 ? (gainEUR / costBasis) * 100 : 0;
-
               return {
                 ...c,
                 operationId: opId,
@@ -1138,8 +1139,10 @@ export default function App() {
                 year: isNaN(year) ? new Date().getFullYear() : year,
                 shares: opData.shares,
                 salePrice: opData.price,
-                buyPrice: bPrice > 0 ? Number(bPrice.toFixed(2)) : undefined,
-                resultEUR: Number(gainEUR.toFixed(2)),
+                buyPrice: avgCostPerShare > 0 ? Number(avgCostPerShare.toFixed(2)) : c.buyPrice,
+                totalBuyEUR: costBasis > 0 ? Number(costBasis.toFixed(2)) : c.totalBuyEUR,
+                totalSaleEUR: netProceeds,
+                resultEUR: gainEUR,
                 resultPercent: Number(gainPercent.toFixed(2)),
               };
             }
@@ -1184,36 +1187,18 @@ export default function App() {
       const year = parseYearFromDate(opData.date);
       const existingPos = positions.find(p => p.symbol.toUpperCase() === cleanSymbol);
 
-      // Cálculo fiscal exacto sin truncamiento de decimales intermedios
-      const symbolPurchases = nextOperations.filter(
-        o => o.symbol.toUpperCase() === cleanSymbol && o.type === 'Compra'
-      );
-      const totalBoughtShares = symbolPurchases.reduce((acc, p) => acc + (p.shares || 0), 0);
-      const totalBoughtCost = symbolPurchases.reduce(
-        (acc, p) => acc + (p.shares || 0) * (p.price || 0) + (p.commissionEUR || 0),
-        0
-      );
+      const { costBasis, avgCostPerShare } = calculateSaleCostBasis({
+        symbol: cleanSymbol,
+        sharesToSell: opData.shares,
+        currentHolding: existingPos,
+        allOperations: nextOperations,
+      });
 
-      let costBasis = 0;
-      let bPrice = existingPos ? existingPos.buyPrice : 0;
-
-      if (totalBoughtShares > 0) {
-        bPrice = totalBoughtCost / totalBoughtShares;
-        if (opData.shares >= totalBoughtShares) {
-          costBasis = totalBoughtCost;
-        } else {
-          costBasis = (totalBoughtCost / totalBoughtShares) * opData.shares;
-        }
-      } else if (existingPos) {
-        costBasis = opData.shares * existingPos.buyPrice;
-        bPrice = existingPos.buyPrice;
-      }
-
-      const netProceeds = opData.shares * opData.price - opCommission;
-      const gainEUR =
-        costBasis > 0
-          ? netProceeds - costBasis
-          : (opData.price - bPrice) * opData.shares - opCommission;
+      const grossSale = Number((opData.shares * opData.price).toFixed(2));
+      const netProceeds = Number((grossSale - opCommission).toFixed(2));
+      const gainEUR = costBasis > 0
+        ? Number((netProceeds - costBasis).toFixed(2))
+        : Number(((opData.price - avgCostPerShare) * opData.shares - opCommission).toFixed(2));
       const gainPercent = costBasis > 0 ? (gainEUR / costBasis) * 100 : 0;
 
       const closedRecord: ClosedPosition = {
@@ -1225,8 +1210,10 @@ export default function App() {
         year: isNaN(year) ? new Date().getFullYear() : year,
         shares: opData.shares,
         salePrice: opData.price,
-        buyPrice: bPrice > 0 ? Number(bPrice.toFixed(2)) : undefined,
-        resultEUR: Number(gainEUR.toFixed(2)),
+        buyPrice: avgCostPerShare > 0 ? Number(avgCostPerShare.toFixed(2)) : undefined,
+        totalBuyEUR: costBasis > 0 ? Number(costBasis.toFixed(2)) : undefined,
+        totalSaleEUR: netProceeds,
+        resultEUR: gainEUR,
         resultPercent: Number(gainPercent.toFixed(2)),
       };
       setClosedPositions(prev => [closedRecord, ...prev]);

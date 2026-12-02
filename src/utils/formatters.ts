@@ -1,6 +1,7 @@
 /**
  * Utility formatters for Spanish currency, percentage, and dates
  */
+import type { Operation, StockPosition } from '../types/portfolio';
 
 /**
  * Redondeo financiero exacto a N decimales (por defecto 2).
@@ -317,5 +318,144 @@ export function getClosedItemMetrics(item: {
     returnPercent,
   };
 }
+
+/**
+ * Devuelve el PMC con comisiones de compra de una posición abierta (con máxima precisión).
+ */
+export function getPositionPmcWithCommValue(pos?: StockPosition | null): number {
+  if (!pos) return 0;
+  if (typeof pos.totalInvestedEUR === 'number' && pos.totalInvestedEUR > 0 && pos.shares > 0) {
+    return pos.totalInvestedEUR / pos.shares;
+  }
+  if (typeof pos.pmcWithCommission === 'number' && pos.pmcWithCommission > 0) {
+    return pos.pmcWithCommission;
+  }
+  if (pos.shares > 0 && typeof pos.totalCommissionEUR === 'number' && pos.totalCommissionEUR > 0) {
+    return pos.buyPrice + pos.totalCommissionEUR / pos.shares;
+  }
+  return pos.buyPrice || 0;
+}
+
+/**
+ * Calcula de forma unificada el coste de adquisición fiscal (incluyendo comisiones de compra y criterio FIFO)
+ * para que la estimación en el modal de Venta coincida al céntimo con el resultado registrado en Cartera Cerrada.
+ */
+export function calculateSaleCostBasis(params: {
+  symbol: string;
+  sharesToSell: number;
+  currentHolding?: StockPosition | null;
+  allOperations?: Operation[];
+  excludeSaleOperationId?: string;
+}): { costBasis: number; avgCostPerShare: number } {
+  const { symbol, sharesToSell, currentHolding, allOperations = [], excludeSaleOperationId } = params;
+  const cleanSym = (symbol || '').trim().toUpperCase();
+  const fallbackAvg = getPositionPmcWithCommValue(currentHolding);
+
+  if (!cleanSym || sharesToSell <= 0) {
+    return { costBasis: 0, avgCostPerShare: fallbackAvg };
+  }
+
+  const symbolPurchases = allOperations.filter(
+    o => o.symbol.toUpperCase() === cleanSym && o.type === 'Compra'
+  );
+  const priorSales = allOperations.filter(
+    o => o.symbol.toUpperCase() === cleanSym && o.type === 'Venta' && o.id !== excludeSaleOperationId
+  );
+
+  // Construir lotes abiertos por FIFO tras descontar ventas previas
+  const chronoPurchases = [...symbolPurchases].reverse();
+  let priorSoldToDiscard = priorSales.reduce((acc, s) => acc + (s.shares || 0), 0);
+  const openLots: Array<{ shares: number; costWithComm: number }> = [];
+
+  for (const op of chronoPurchases) {
+    const sh = op.shares || 0;
+    if (sh <= 0) continue;
+    const pure = op.totalEUR && op.totalEUR > 0 ? op.totalEUR : sh * (op.price || 0);
+    const totalLotCost = pure + (op.commissionEUR || 0);
+
+    if (priorSoldToDiscard >= sh) {
+      priorSoldToDiscard -= sh;
+    } else if (priorSoldToDiscard > 0) {
+      const rem = sh - priorSoldToDiscard;
+      const frac = rem / sh;
+      openLots.push({ shares: rem, costWithComm: totalLotCost * frac });
+      priorSoldToDiscard = 0;
+    } else {
+      openLots.push({ shares: sh, costWithComm: totalLotCost });
+    }
+  }
+
+  const totalOpenLotShares = openLots.reduce((acc, l) => acc + l.shares, 0);
+  const totalOpenLotCost = openLots.reduce((acc, l) => acc + l.costWithComm, 0);
+
+  // Si vendemos desde una posición abierta actual con coste invertido exacto (y no estamos editando una venta antigua)
+  if (
+    !excludeSaleOperationId &&
+    currentHolding &&
+    currentHolding.shares > 0 &&
+    typeof currentHolding.totalInvestedEUR === 'number' &&
+    currentHolding.totalInvestedEUR > 0
+  ) {
+    if (Math.abs(sharesToSell - currentHolding.shares) < 0.0001 || sharesToSell >= currentHolding.shares) {
+      const basis = Number(currentHolding.totalInvestedEUR.toFixed(2));
+      return {
+        costBasis: basis,
+        avgCostPerShare: basis / currentHolding.shares,
+      };
+    }
+
+    // Venta parcial: si hay múltiples tramos abiertos con distinto precio, aplicar FIFO; si coincide con un único coste, usar proporción exacta
+    if (openLots.length > 1 && Math.abs(totalOpenLotShares - currentHolding.shares) < 0.01) {
+      let rem = sharesToSell;
+      let fifoCost = 0;
+      for (const lot of openLots) {
+        if (rem <= 0) break;
+        const take = Math.min(lot.shares, rem);
+        fifoCost += (lot.costWithComm / lot.shares) * take;
+        rem -= take;
+      }
+      const basis = Number(fifoCost.toFixed(2));
+      return {
+        costBasis: basis,
+        avgCostPerShare: sharesToSell > 0 ? basis / sharesToSell : fallbackAvg,
+      };
+    }
+
+    const proportionalBasis = Number(((currentHolding.totalInvestedEUR / currentHolding.shares) * sharesToSell).toFixed(2));
+    return {
+      costBasis: proportionalBasis,
+      avgCostPerShare: currentHolding.totalInvestedEUR / currentHolding.shares,
+    };
+  }
+
+  // Cálculo FIFO directo sobre operaciones (incluye edición de ventas ya cerradas)
+  if (openLots.length > 0 && totalOpenLotShares > 0) {
+    let rem = sharesToSell;
+    let fifoCost = 0;
+    for (const lot of openLots) {
+      if (rem <= 0) break;
+      const take = Math.min(lot.shares, rem);
+      fifoCost += (lot.costWithComm / lot.shares) * take;
+      rem -= take;
+    }
+    if (rem > 0) {
+      const avgUnit = fallbackAvg > 0 ? fallbackAvg : totalOpenLotCost / totalOpenLotShares;
+      fifoCost += rem * avgUnit;
+    }
+    const basis = Number(fifoCost.toFixed(2));
+    return {
+      costBasis: basis,
+      avgCostPerShare: sharesToSell > 0 ? basis / sharesToSell : fallbackAvg,
+    };
+  }
+
+  // Último respaldo desde la posición actual
+  const basis = Number((sharesToSell * fallbackAvg).toFixed(2));
+  return {
+    costBasis: basis,
+    avgCostPerShare: fallbackAvg,
+  };
+}
+
 
 
