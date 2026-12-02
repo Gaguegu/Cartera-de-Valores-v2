@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, Eye, EyeOff, KeyRound, Shield, AlertCircle, HelpCircle, ArrowRight, Upload } from 'lucide-react';
-import ansamaLogo from '../../assets/logo-ansama.jpeg';
+
+const ANSAMA_LOGO_SRC = '/assets/aistudio/Cartera_de_Valores_0c6e5927.png';
 
 interface LockScreenProps {
   onUnlock: (password: string) => Promise<{ success: boolean; error?: string }>;
@@ -55,10 +56,10 @@ export function LockScreen({ onUnlock, hint, onOpenRestoreFromLock }: LockScreen
         {/* Top Vault / Lock Icon */}
         <div className="flex flex-col items-center text-center mb-6">
           <div className="relative mb-3">
-            <div className="w-20 h-20 rounded-2xl bg-white p-1.5 shadow-xl shadow-blue-900/50 flex items-center justify-center border border-slate-600/60 overflow-hidden">
+            <div className="w-24 h-24 rounded-full shadow-xl shadow-blue-900/50 flex items-center justify-center overflow-hidden">
               <img
-                src={ansamaLogo}
-                alt="Logo ANSAMA"
+                src={ANSAMA_LOGO_SRC}
+                alt="Logo ANSAMA Cartera de Valores"
                 className="w-full h-full object-contain"
               />
             </div>

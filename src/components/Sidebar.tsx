@@ -22,7 +22,8 @@ import {
   ArrowUp,
 } from 'lucide-react';
 import { ActiveTab } from '../types/portfolio';
-import ansamaLogo from '../assets/logo-ansama.jpeg';
+
+const ANSAMA_LOGO_SRC = '/assets/aistudio/Cartera_de_Valores_0c6e5927.png';
 
 interface SidebarProps {
   currentTab: ActiveTab;
@@ -118,10 +119,10 @@ export function Sidebar({
             className="flex items-center gap-3 cursor-pointer group"
             title="Toca para subir al principio del menú"
           >
-            <div className="w-10 h-10 rounded-xl bg-white p-0.5 shadow-md flex items-center justify-center shrink-0 border border-slate-700/60 overflow-hidden group-hover:scale-105 transition-transform">
+            <div className="w-11 h-11 rounded-full shadow-md flex items-center justify-center shrink-0 overflow-hidden group-hover:scale-105 transition-transform">
               <img
-                src={ansamaLogo}
-                alt="Logo ANSAMA"
+                src={ANSAMA_LOGO_SRC}
+                alt="Logo ANSAMA Cartera de Valores"
                 className="w-full h-full object-contain"
               />
             </div>

@@ -2,7 +2,8 @@ import React, { useMemo } from 'react';
 import { Menu, RefreshCw, TrendingUp, Calendar, Sparkles, Lock, Shield, Bell, Globe, Plus } from 'lucide-react';
 import { ActiveTab } from '../types/portfolio';
 import { formatEUR } from '../utils/formatters';
-import ansamaLogo from '../assets/logo-ansama.jpeg';
+
+const ANSAMA_LOGO_SRC = '/assets/aistudio/Cartera_de_Valores_0c6e5927.png';
 
 interface HeaderProps {
   currentTab: ActiveTab;
@@ -105,10 +106,10 @@ export function Header({
         </button>
 
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="lg:hidden w-8 h-8 rounded-lg bg-white p-0.5 shadow-md flex items-center justify-center shrink-0 border border-slate-700/60 overflow-hidden">
+          <div className="lg:hidden w-9 h-9 rounded-full shadow-md flex items-center justify-center shrink-0 overflow-hidden">
             <img
-              src={ansamaLogo}
-              alt="Logo ANSAMA"
+              src={ANSAMA_LOGO_SRC}
+              alt="Logo ANSAMA Cartera de Valores"
               className="w-full h-full object-contain"
             />
           </div>
