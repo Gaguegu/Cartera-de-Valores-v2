@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, Eye, EyeOff, KeyRound, Shield, AlertCircle, HelpCircle, ArrowRight, Upload } from 'lucide-react';
-
-const ANSAMA_LOGO_SRC = '/assets/aistudio/Cartera_de_Valores_0c6e5927.png';
+import ansamaLogo from '../../assets/logo-ansama-cartera.png';
 
 interface LockScreenProps {
   onUnlock: (password: string) => Promise<{ success: boolean; error?: string }>;
@@ -58,8 +57,8 @@ export function LockScreen({ onUnlock, hint, onOpenRestoreFromLock }: LockScreen
           <div className="relative mb-3">
             <div className="w-24 h-24 rounded-full shadow-xl shadow-blue-900/50 flex items-center justify-center overflow-hidden">
               <img
-                src={ANSAMA_LOGO_SRC}
-                alt="Logo ANSAMA Cartera de Valores"
+                src={ansamaLogo}
+                alt="ANSAMA"
                 className="w-full h-full object-contain"
               />
             </div>

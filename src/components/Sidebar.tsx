@@ -22,8 +22,7 @@ import {
   ArrowUp,
 } from 'lucide-react';
 import { ActiveTab } from '../types/portfolio';
-
-const ANSAMA_LOGO_SRC = '/assets/aistudio/Cartera_de_Valores_0c6e5927.png';
+import ansamaLogo from '../assets/logo-ansama-cartera.png';
 
 interface SidebarProps {
   currentTab: ActiveTab;
@@ -121,8 +120,8 @@ export function Sidebar({
           >
             <div className="w-11 h-11 rounded-full shadow-md flex items-center justify-center shrink-0 overflow-hidden group-hover:scale-105 transition-transform">
               <img
-                src={ANSAMA_LOGO_SRC}
-                alt="Logo ANSAMA Cartera de Valores"
+                src={ansamaLogo}
+                alt="ANSAMA"
                 className="w-full h-full object-contain"
               />
             </div>
