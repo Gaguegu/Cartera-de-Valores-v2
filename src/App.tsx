@@ -46,7 +46,7 @@ import { UpdateNotificationBanner } from './components/UpdateNotificationBanner'
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { useAppSecurity } from './hooks/useAppSecurity';
 import { AppPortfolioBackupData } from './utils/cryptoService';
-import { parseYearFromDate, calculateSaleCostBasis } from './utils/formatters';
+import { parseYearFromDate, calculateSaleCostBasis, roundEUR } from './utils/formatters';
 import { fetchBatchQuotes, fetchQuoteOnline, fetchLiveFxRates, getStoredFxRates } from './services/quotesService';
 import { CheckCircle2, AlertTriangle, Sparkles } from 'lucide-react';
 
@@ -578,6 +578,7 @@ export default function App() {
   const [isNewOpOpen, setIsNewOpOpen] = useState(false);
   const [initialOpType, setInitialOpType] = useState<'Compra' | 'Venta'>('Compra');
   const [editingOperation, setEditingOperation] = useState<Operation | null>(null);
+  const [editingClosedPosition, setEditingClosedPosition] = useState<ClosedPosition | null>(null);
   const [prefilledSymbol, setPrefilledSymbol] = useState<string | undefined>(undefined);
   const [prefilledCompany, setPrefilledCompany] = useState<string | undefined>(undefined);
   const [prefilledPrice, setPrefilledPrice] = useState<number | undefined>(undefined);
@@ -806,6 +807,7 @@ export default function App() {
     price?: number
   ) => {
     setEditingOperation(null);
+    setEditingClosedPosition(null);
     setPrefilledSymbol(symbol);
     setPrefilledCompany(company);
     setPrefilledPrice(price);
@@ -820,6 +822,65 @@ export default function App() {
 
   const handleStartEditOperation = (op: Operation) => {
     setEditingOperation(op);
+    setEditingClosedPosition(null);
+    setPrefilledSymbol(undefined);
+    setPrefilledCompany(undefined);
+    setPrefilledPrice(undefined);
+    setIsNewOpOpen(true);
+  };
+
+  const handleStartEditClosedPosition = (item: ClosedPosition) => {
+    const cleanSym = item.symbol.toUpperCase();
+    // Buscar la operación de venta vinculada en el historial
+    let matchedOp: Operation | undefined;
+    if (item.operationId) {
+      matchedOp = operations.find(op => String(op.id) === String(item.operationId));
+    }
+    if (!matchedOp) {
+      matchedOp = operations.find(
+        op =>
+          op.type === 'Venta' &&
+          op.symbol.toUpperCase() === cleanSym &&
+          op.date === item.saleDate &&
+          op.shares === item.shares
+      );
+    }
+    if (!matchedOp) {
+      matchedOp = operations.find(
+        op =>
+          op.type === 'Venta' &&
+          op.symbol.toUpperCase() === cleanSym &&
+          op.date === item.saleDate
+      );
+    }
+
+    if (matchedOp) {
+      setEditingOperation(matchedOp);
+    } else {
+      // Registro histórico sin apunte en operaciones: sintetizar para abrir el mismo formulario de Venta
+      const activeBroker = brokers.find(b => b.active)?.name || brokers[0]?.name || 'Trade Republic';
+      const grossSale = roundEUR(item.shares * item.salePrice);
+      const derivedComm =
+        item.totalSaleEUR !== undefined && item.totalSaleEUR > 0 && grossSale > item.totalSaleEUR
+          ? roundEUR(grossSale - item.totalSaleEUR)
+          : 0;
+      const syntheticOp: Operation = {
+        id: item.operationId || `legacy-closed-${item.id}`,
+        type: 'Venta',
+        symbol: item.symbol,
+        company: item.company,
+        shares: item.shares,
+        price: item.salePrice,
+        totalEUR: grossSale,
+        commissionEUR: derivedComm,
+        date: item.saleDate,
+        broker: activeBroker,
+      };
+      setEditingOperation(syntheticOp);
+    }
+
+    setEditingClosedPosition(item);
+    setInitialOpType('Venta');
     setPrefilledSymbol(undefined);
     setPrefilledCompany(undefined);
     setPrefilledPrice(undefined);
@@ -829,6 +890,7 @@ export default function App() {
   const handleRegisterDividendForOperation = (op: Operation) => {
     setIsNewOpOpen(false);
     setEditingOperation(null);
+    setEditingClosedPosition(null);
     const matchingPos = positions.find(p => p.symbol.toUpperCase() === op.symbol.toUpperCase());
     const symbolPurchases = operations.filter(
       o => o.symbol.toUpperCase() === op.symbol.toUpperCase() && o.type === 'Compra'
@@ -1053,13 +1115,16 @@ export default function App() {
     commissionEUR: number;
     date: string;
     broker: string;
+    overrideBuyTotalEUR?: number;
+    overrideBuyPrice?: number;
   }) => {
-    // Es edición si viene marcado opData.id O si hay un editingOperation activo en estado
-    const isEdit = Boolean(editingOperation || opData.id);
-    const targetId = opData.id || editingOperation?.id;
+    const { overrideBuyTotalEUR, overrideBuyPrice, ...cleanOpData } = opData;
+    // Es edición si viene marcado opData.id O si hay un editingOperation / editingClosedPosition activo
+    const isEdit = Boolean(editingOperation || editingClosedPosition || cleanOpData.id);
+    const targetId = cleanOpData.id || editingOperation?.id;
     const opId = targetId || `op-${Date.now()}`;
-    const opCommission = opData.commissionEUR || 0;
-    const cleanSymbol = opData.symbol.toUpperCase();
+    const opCommission = cleanOpData.commissionEUR || 0;
+    const cleanSymbol = cleanOpData.symbol.toUpperCase();
 
     let nextOperations: Operation[];
 
@@ -1091,85 +1156,114 @@ export default function App() {
         // MODIFICAR EL APUNTE EN CUESTIÓN DIRECTAMENTE (SIN CREAR NUEVO APUNTE)
         const updatedOp: Operation = {
           ...operations[targetIdx],
-          ...opData,
+          ...cleanOpData,
           symbol: cleanSymbol,
           id: operations[targetIdx].id || opId,
         };
         nextOperations = [...operations];
         nextOperations[targetIdx] = updatedOp;
       } else {
-        // Fallback seguro si no se encontró por índice: actualizar por id
-        nextOperations = operations.map(op =>
-          String(op.id) === String(opId)
-            ? { ...op, ...opData, symbol: cleanSymbol, id: opId }
-            : op
-        );
+        // No existe apunte real en operaciones (ej. registro histórico de Cartera Cerrada)
+        nextOperations = operations;
       }
 
       // Si es una Venta, actualizar la posición cerrada vinculada con cálculo fiscal exacto
-      if (opData.type === 'Venta') {
-        const year = parseYearFromDate(opData.date);
+      if (cleanOpData.type === 'Venta') {
+        const year = parseYearFromDate(cleanOpData.date);
         const existingPos = positions.find(p => p.symbol.toUpperCase() === cleanSymbol);
         const { costBasis, avgCostPerShare } = calculateSaleCostBasis({
           symbol: cleanSymbol,
-          sharesToSell: opData.shares,
+          sharesToSell: cleanOpData.shares,
           currentHolding: existingPos,
           allOperations: nextOperations,
-          excludeSaleOperationId: opId,
+          excludeSaleOperationId: targetIdx >= 0 ? (operations[targetIdx].id || opId) : undefined,
         });
-        const grossSale = Number((opData.shares * opData.price).toFixed(2));
+        const grossSale = Number((cleanOpData.shares * cleanOpData.price).toFixed(2));
         const netProceeds = Number((grossSale - opCommission).toFixed(2));
-        const gainEUR = costBasis > 0
-          ? Number((netProceeds - costBasis).toFixed(2))
-          : Number(((opData.price - avgCostPerShare) * opData.shares - opCommission).toFixed(2));
-        const gainPercent = costBasis > 0 ? (gainEUR / costBasis) * 100 : 0;
 
         setClosedPositions(prev =>
           prev.map(c => {
-            if (
-              c.operationId === opId ||
-              (c.symbol.toUpperCase() === cleanSymbol && c.saleDate === opData.date)
-            ) {
-              return {
-                ...c,
-                operationId: opId,
-                symbol: cleanSymbol,
-                company: opData.company,
-                saleDate: opData.date,
-                year: isNaN(year) ? new Date().getFullYear() : year,
-                shares: opData.shares,
-                salePrice: opData.price,
-                buyPrice: avgCostPerShare > 0 ? Number(avgCostPerShare.toFixed(2)) : c.buyPrice,
-                totalBuyEUR: costBasis > 0 ? Number(costBasis.toFixed(2)) : c.totalBuyEUR,
-                totalSaleEUR: netProceeds,
-                resultEUR: gainEUR,
-                resultPercent: Number(gainPercent.toFixed(2)),
-              };
+            const matchesClosed =
+              (editingClosedPosition && c.id === editingClosedPosition.id) ||
+              (targetIdx >= 0 && c.operationId === (operations[targetIdx].id || opId)) ||
+              (Boolean(editingOperation) &&
+                c.symbol.toUpperCase() === editingOperation!.symbol.toUpperCase() &&
+                c.saleDate === editingOperation!.date &&
+                c.shares === editingOperation!.shares);
+
+            if (!matchesClosed) return c;
+
+            // Determinar coste de compra final: prioridad override manual/preservado -> cálculo FIFO -> coste previo
+            let finalBuyTotal = costBasis;
+            let finalBuyPrice = avgCostPerShare;
+
+            if (overrideBuyTotalEUR !== undefined && overrideBuyTotalEUR > 0) {
+              finalBuyTotal = Number(overrideBuyTotalEUR.toFixed(2));
+              finalBuyPrice =
+                overrideBuyPrice !== undefined && overrideBuyPrice > 0
+                  ? overrideBuyPrice
+                  : c.buyPrice && c.shares === cleanOpData.shares
+                  ? c.buyPrice
+                  : cleanOpData.shares > 0
+                  ? Number((finalBuyTotal / cleanOpData.shares).toFixed(2))
+                  : c.buyPrice || 0;
+            } else if (finalBuyTotal <= 0 && c.totalBuyEUR && c.totalBuyEUR > 0) {
+              if (c.shares === cleanOpData.shares) {
+                finalBuyTotal = c.totalBuyEUR;
+                finalBuyPrice = c.buyPrice || (cleanOpData.shares > 0 ? finalBuyTotal / cleanOpData.shares : 0);
+              } else {
+                const unitBuy = c.buyPrice && c.buyPrice > 0 ? c.buyPrice : c.totalBuyEUR / c.shares;
+                finalBuyTotal = Number((unitBuy * cleanOpData.shares).toFixed(2));
+                finalBuyPrice = Number(unitBuy.toFixed(2));
+              }
             }
-            return c;
+
+            const gainEUR = finalBuyTotal > 0
+              ? Number((netProceeds - finalBuyTotal).toFixed(2))
+              : Number((netProceeds - (finalBuyPrice * cleanOpData.shares)).toFixed(2));
+            const gainPercent = finalBuyTotal > 0 ? (gainEUR / finalBuyTotal) * 100 : 0;
+
+            return {
+              ...c,
+              operationId: targetIdx >= 0 ? (operations[targetIdx].id || opId) : c.operationId,
+              symbol: cleanSymbol,
+              company: cleanOpData.company,
+              saleDate: cleanOpData.date,
+              year: isNaN(year) ? c.year : year,
+              shares: cleanOpData.shares,
+              salePrice: cleanOpData.price,
+              buyPrice: finalBuyPrice > 0 ? Number(finalBuyPrice.toFixed(2)) : c.buyPrice,
+              totalBuyEUR: finalBuyTotal > 0 ? Number(finalBuyTotal.toFixed(2)) : c.totalBuyEUR,
+              totalSaleEUR: netProceeds,
+              resultEUR: gainEUR,
+              resultPercent: Number(gainPercent.toFixed(2)),
+            };
           })
         );
       }
 
-      // Sincronizar cartera abierta de manera inmediata y exacta
-      let nextPositions = syncPositionForSymbol(
-        cleanSymbol,
-        nextOperations,
-        positions,
-        opData.company,
-        opData.price
-      );
-      if (editingOperation && editingOperation.symbol.toUpperCase() !== cleanSymbol) {
-        nextPositions = syncPositionForSymbol(
-          editingOperation.symbol.toUpperCase(),
+      // Sincronizar cartera abierta solo si realmente había una operación vinculada en el libro
+      if (targetIdx >= 0) {
+        let nextPositions = syncPositionForSymbol(
+          cleanSymbol,
           nextOperations,
-          nextPositions
+          positions,
+          cleanOpData.company,
+          cleanOpData.price
         );
+        if (editingOperation && editingOperation.symbol.toUpperCase() !== cleanSymbol) {
+          nextPositions = syncPositionForSymbol(
+            editingOperation.symbol.toUpperCase(),
+            nextOperations,
+            nextPositions
+          );
+        }
+        setPositions(nextPositions);
+        setOperations(nextOperations);
       }
 
-      setPositions(nextPositions);
-      setOperations(nextOperations);
       setEditingOperation(null);
+      setEditingClosedPosition(null);
       return;
     }
 
@@ -1857,6 +1951,7 @@ export default function App() {
                 closedPositions={closedPositions}
                 operations={operations}
                 onUpdateClosedPosition={handleUpdateClosedPosition}
+                onEditClosedPosition={handleStartEditClosedPosition}
                 onDeleteClosedPosition={handleDeleteClosedPosition}
                 onOpenPrintReport={handleOpenPrintReport}
               />
@@ -2021,6 +2116,7 @@ export default function App() {
           setPrefilledCompany(undefined);
           setPrefilledPrice(undefined);
           setEditingOperation(null);
+          setEditingClosedPosition(null);
         }}
         onSubmit={handleSaveOperation}
         availablePositions={positions}
@@ -2030,6 +2126,7 @@ export default function App() {
         prefilledPrice={prefilledPrice}
         initialType={initialOpType}
         operationToEdit={editingOperation}
+        editingClosedPosition={editingClosedPosition}
         onRegisterDividend={handleRegisterDividendForOperation}
         allOperations={operations}
       />

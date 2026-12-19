@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Operation, StockPosition, Broker } from '../../types/portfolio';
+import React, { useState, useEffect, useRef } from 'react';
+import { Operation, StockPosition, Broker, ClosedPosition } from '../../types/portfolio';
 import { formatEUR, formatNumber, roundEUR, calculateSaleCostBasis, getPositionPmcWithCommValue } from '../../utils/formatters';
 import { POPULAR_MARKET_STOCKS } from '../../data/marketDatabase';
 import {
@@ -12,7 +12,9 @@ import {
   AlertCircle,
   Briefcase,
   RotateCcw,
-  Percent,
+  ShieldCheck,
+  ArrowLeft,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface NewOperationModalProps {
@@ -29,6 +31,8 @@ interface NewOperationModalProps {
     commissionEUR: number;
     date: string;
     broker: string;
+    overrideBuyTotalEUR?: number;
+    overrideBuyPrice?: number;
   }) => void;
   availablePositions: StockPosition[];
   brokers: Broker[];
@@ -37,6 +41,7 @@ interface NewOperationModalProps {
   prefilledPrice?: number;
   initialType?: 'Compra' | 'Venta';
   operationToEdit?: Operation | null;
+  editingClosedPosition?: ClosedPosition | null;
   onRegisterDividend?: (op: Operation) => void;
   allOperations?: Operation[];
 }
@@ -52,10 +57,11 @@ export function NewOperationModal({
   prefilledPrice,
   initialType = 'Compra',
   operationToEdit,
+  editingClosedPosition,
   onRegisterDividend,
   allOperations = [],
 }: NewOperationModalProps) {
-  const isEditing = Boolean(operationToEdit);
+  const isEditing = Boolean(operationToEdit || editingClosedPosition);
 
   // Helper para obtener siempre el broker ACTIVO del usuario
   const getActiveBrokerName = () => {
@@ -71,6 +77,14 @@ export function NewOperationModal({
   const [commissionEUR, setCommissionEUR] = useState('');
   const [date, setDate] = useState(new Date().toLocaleDateString('es-ES'));
   const [broker, setBroker] = useState(getActiveBrokerName());
+  const [buyPriceOverride, setBuyPriceOverride] = useState('');
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const wasOpenRef = useRef(false);
+  const lastInitKeyRef = useRef('');
+  const initialBuyPriceOverrideRef = useRef('');
+  const formRef = useRef<HTMLFormElement>(null);
 
   // Función para limpiar completamente el formulario y dejarlo sin datos
   const handleClearForm = () => {
@@ -81,6 +95,10 @@ export function NewOperationModal({
     setCommissionEUR('');
     setDate(new Date().toLocaleDateString('es-ES'));
     setBroker(getActiveBrokerName());
+    setBuyPriceOverride('');
+    initialBuyPriceOverrideRef.current = '';
+    setShowConfirm(false);
+    setValidationError(null);
   };
 
   // Helper para admitir decimales libres con coma o punto sin bloqueos del navegador
@@ -89,52 +107,94 @@ export function NewOperationModal({
     // Permite solo dígitos, comas y puntos
     val = val.replace(/[^0-9.,]/g, '');
     setter(val);
+    if (validationError) setValidationError(null);
   };
 
-  // Inicialización limpia al abrir o cambiar de modo
+  // Inicialización limpia únicamente al abrir o cambiar de operación objetivo
+  // (evita que un refresco de cotizaciones en segundo plano borre lo que el usuario está escribiendo)
   useEffect(() => {
-    if (isOpen) {
-      if (operationToEdit) {
-        setType(operationToEdit.type);
-        setSymbol(operationToEdit.symbol);
-        setCompany(operationToEdit.company);
-        setShares(operationToEdit.shares !== undefined ? String(operationToEdit.shares) : '');
-        setPrice(operationToEdit.price !== undefined ? String(operationToEdit.price) : '');
-        setCommissionEUR(
-          operationToEdit.commissionEUR !== undefined ? String(operationToEdit.commissionEUR) : ''
-        );
-        setDate(operationToEdit.date || new Date().toLocaleDateString('es-ES'));
-        setBroker(operationToEdit.broker || getActiveBrokerName());
-      } else if (prefilledSymbol) {
-        const cleanSym = prefilledSymbol.trim().toUpperCase();
-        setType(initialType || 'Compra');
-        setSymbol(cleanSym);
-
-        // Buscar primero en cartera, y si es nueva compra buscar en catálogo de cotizaciones
-        const posMatch = availablePositions.find(p => p.symbol.toUpperCase() === cleanSym);
-        const marketMatch = POPULAR_MARKET_STOCKS.find(
-          m => (m.displaySymbol || m.symbol).toUpperCase() === cleanSym ||
-               m.symbol.toUpperCase().startsWith(`${cleanSym}.`)
-        );
-
-        const resolvedCompany = prefilledCompany || posMatch?.company || marketMatch?.company || '';
-        const resolvedPrice = prefilledPrice !== undefined && prefilledPrice > 0
-          ? String(prefilledPrice)
-          : (posMatch ? String(posMatch.currentPrice) : marketMatch ? String(marketMatch.priceEUR || marketMatch.price) : '');
-
-        setCompany(resolvedCompany);
-        setPrice(resolvedPrice);
-        setShares('');
-        setCommissionEUR('');
-        setDate(new Date().toLocaleDateString('es-ES'));
-        setBroker(getActiveBrokerName());
-      } else {
-        // SIN DATOS: Pantalla limpia sin datos de sesiones anteriores
-        handleClearForm();
-        setType(initialType || 'Compra');
-      }
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      lastInitKeyRef.current = '';
+      setShowConfirm(false);
+      setValidationError(null);
+      return;
     }
-  }, [isOpen, operationToEdit, prefilledSymbol, prefilledCompany, prefilledPrice, initialType, availablePositions, brokers]);
+
+    const initKey = JSON.stringify({
+      opId: operationToEdit?.id || '',
+      closedId: editingClosedPosition?.id || '',
+      prefSym: prefilledSymbol || '',
+      prefComp: prefilledCompany || '',
+      prefPrice: prefilledPrice ?? '',
+      initType: initialType || 'Compra',
+    });
+
+    if (wasOpenRef.current && lastInitKeyRef.current === initKey) {
+      return;
+    }
+
+    wasOpenRef.current = true;
+    lastInitKeyRef.current = initKey;
+    setShowConfirm(false);
+    setValidationError(null);
+
+    if (operationToEdit) {
+      setType(operationToEdit.type);
+      setSymbol(operationToEdit.symbol);
+      setCompany(operationToEdit.company);
+      setShares(operationToEdit.shares !== undefined ? String(operationToEdit.shares) : '');
+      setPrice(operationToEdit.price !== undefined ? String(operationToEdit.price) : '');
+      setCommissionEUR(
+        operationToEdit.commissionEUR !== undefined ? String(operationToEdit.commissionEUR) : ''
+      );
+      setDate(operationToEdit.date || new Date().toLocaleDateString('es-ES'));
+      setBroker(operationToEdit.broker || getActiveBrokerName());
+
+      if (editingClosedPosition) {
+        const refBuy =
+          editingClosedPosition.buyPrice && editingClosedPosition.buyPrice > 0
+            ? String(editingClosedPosition.buyPrice)
+            : editingClosedPosition.totalBuyEUR && editingClosedPosition.shares > 0
+            ? String(Number((editingClosedPosition.totalBuyEUR / editingClosedPosition.shares).toFixed(4)))
+            : '';
+        setBuyPriceOverride(refBuy);
+        initialBuyPriceOverrideRef.current = refBuy;
+      } else {
+        setBuyPriceOverride('');
+        initialBuyPriceOverrideRef.current = '';
+      }
+    } else if (prefilledSymbol) {
+      const cleanSym = prefilledSymbol.trim().toUpperCase();
+      setType(initialType || 'Compra');
+      setSymbol(cleanSym);
+
+      // Buscar primero en cartera, y si es nueva compra buscar en catálogo de cotizaciones
+      const posMatch = availablePositions.find(p => p.symbol.toUpperCase() === cleanSym);
+      const marketMatch = POPULAR_MARKET_STOCKS.find(
+        m => (m.displaySymbol || m.symbol).toUpperCase() === cleanSym ||
+             m.symbol.toUpperCase().startsWith(`${cleanSym}.`)
+      );
+
+      const resolvedCompany = prefilledCompany || posMatch?.company || marketMatch?.company || '';
+      const resolvedPrice = prefilledPrice !== undefined && prefilledPrice > 0
+        ? String(prefilledPrice)
+        : (posMatch ? String(posMatch.currentPrice) : marketMatch ? String(marketMatch.priceEUR || marketMatch.price) : '');
+
+      setCompany(resolvedCompany);
+      setPrice(resolvedPrice);
+      setShares('');
+      setCommissionEUR('');
+      setDate(new Date().toLocaleDateString('es-ES'));
+      setBroker(getActiveBrokerName());
+      setBuyPriceOverride('');
+      initialBuyPriceOverrideRef.current = '';
+    } else {
+      // SIN DATOS: Pantalla limpia sin datos de sesiones anteriores
+      handleClearForm();
+      setType(initialType || 'Compra');
+    }
+  }, [isOpen, operationToEdit, editingClosedPosition, prefilledSymbol, prefilledCompany, prefilledPrice, initialType, availablePositions, brokers]);
 
   if (!isOpen) return null;
 
@@ -142,6 +202,7 @@ export function NewOperationModal({
   const numShares = shares === '' ? 0 : parseFloat(shares.replace(',', '.')) || 0;
   const numPrice = price === '' ? 0 : parseFloat(price.replace(',', '.')) || 0;
   const numCommission = commissionEUR === '' ? 0 : parseFloat(commissionEUR.replace(',', '.')) || 0;
+  const numBuyOverride = buyPriceOverride.trim() === '' ? 0 : parseFloat(buyPriceOverride.replace(',', '.')) || 0;
   const totalEUR = roundEUR(numShares * numPrice);
 
   // Posición actual en cartera si existe para esta empresa
@@ -149,25 +210,86 @@ export function NewOperationModal({
     p => p.symbol.toUpperCase() === symbol.trim().toUpperCase()
   );
 
+  // Comprobar si la operación que se edita existe realmente en el historial de operaciones
+  const isLinkedSaleOp = Boolean(
+    operationToEdit?.type === 'Venta' &&
+      allOperations.some(o => String(o.id) === String(operationToEdit.id))
+  );
+
+  // Máximo de títulos vendibles al editar una venta parcial ya registrada
+  const maxSellableShares = currentHolding
+    ? isLinkedSaleOp &&
+      operationToEdit &&
+      operationToEdit.symbol.toUpperCase() === currentHolding.symbol.toUpperCase()
+      ? currentHolding.shares + operationToEdit.shares
+      : currentHolding.shares
+    : 0;
+
   // Estimación de plusvalía / minusvalía si es venta (con comisiones de compra y FIFO idénticos a Cartera Cerrada)
   const { costBasis, avgCostPerShare } = calculateSaleCostBasis({
     symbol,
     sharesToSell: numShares,
     currentHolding,
     allOperations,
-    excludeSaleOperationId: isEditing && operationToEdit?.type === 'Venta' ? operationToEdit.id : undefined,
+    excludeSaleOperationId: isLinkedSaleOp && operationToEdit ? operationToEdit.id : undefined,
   });
-  const effectivePmc = getPositionPmcWithCommValue(currentHolding) || avgCostPerShare;
+
+  // Preservar coste de compra exacto (ej. CEG 6890,00 €) o aplicar ajuste manual si el usuario edita precio compra ref.
+  let effectiveCostBasis = costBasis;
+  let effectiveAvgCostPerShare = avgCostPerShare;
+  let overrideBuyTotalEUR: number | undefined;
+  let overrideBuyPrice: number | undefined;
+
+  if (editingClosedPosition && type === 'Venta') {
+    const buyPriceChanged =
+      buyPriceOverride.trim() !== initialBuyPriceOverrideRef.current.trim();
+    const sharesChanged = operationToEdit ? numShares !== operationToEdit.shares : false;
+
+    if (buyPriceChanged && numBuyOverride > 0) {
+      effectiveAvgCostPerShare = numBuyOverride;
+      effectiveCostBasis = roundEUR(numBuyOverride * numShares);
+      overrideBuyTotalEUR = effectiveCostBasis;
+      overrideBuyPrice = numBuyOverride;
+    } else if (
+      editingClosedPosition.totalBuyEUR &&
+      editingClosedPosition.totalBuyEUR > 0 &&
+      !sharesChanged &&
+      (costBasis === 0 || !isLinkedSaleOp || Math.abs(costBasis - editingClosedPosition.totalBuyEUR) <= 0.5)
+    ) {
+      effectiveCostBasis = editingClosedPosition.totalBuyEUR;
+      effectiveAvgCostPerShare =
+        editingClosedPosition.buyPrice && editingClosedPosition.buyPrice > 0
+          ? editingClosedPosition.buyPrice
+          : numShares > 0
+          ? effectiveCostBasis / numShares
+          : 0;
+      overrideBuyTotalEUR = effectiveCostBasis;
+      overrideBuyPrice = editingClosedPosition.buyPrice;
+    } else if (costBasis === 0 && numBuyOverride > 0) {
+      effectiveAvgCostPerShare = numBuyOverride;
+      effectiveCostBasis = roundEUR(numBuyOverride * numShares);
+      overrideBuyTotalEUR = effectiveCostBasis;
+      overrideBuyPrice = numBuyOverride;
+    }
+  }
+
+  const effectivePmc = getPositionPmcWithCommValue(currentHolding) || effectiveAvgCostPerShare;
   const grossSaleEUR = roundEUR(numShares * numPrice);
   const netProceeds = Number((grossSaleEUR - numCommission).toFixed(2));
-  const estimatedGainEUR = costBasis > 0
-    ? Number((netProceeds - costBasis).toFixed(2))
+  const estimatedGainEUR = effectiveCostBasis > 0
+    ? Number((netProceeds - effectiveCostBasis).toFixed(2))
     : Number((grossSaleEUR - numCommission).toFixed(2));
-  const estimatedGainPercent = costBasis > 0 ? (estimatedGainEUR / costBasis) * 100 : 0;
-  const isOverSelling = type === 'Venta' && currentHolding && numShares > currentHolding.shares;
+  const estimatedGainPercent = effectiveCostBasis > 0 ? (estimatedGainEUR / effectiveCostBasis) * 100 : 0;
+  const isOverSelling = Boolean(
+    type === 'Venta' &&
+      currentHolding &&
+      (!editingClosedPosition || isLinkedSaleOp) &&
+      numShares > maxSellableShares
+  );
 
   const handleSymbolChange = (sym: string) => {
     setSymbol(sym);
+    if (validationError) setValidationError(null);
     const clean = sym.trim().toUpperCase();
     const posMatch = availablePositions.find(p => p.symbol.toUpperCase() === clean);
     const marketMatch = POPULAR_MARKET_STOCKS.find(
@@ -194,17 +316,69 @@ export function NewOperationModal({
       setSymbol(match.symbol);
       setCompany(match.company);
       setPrice(String(match.currentPrice));
+      if (validationError) setValidationError(null);
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!symbol.trim() || numShares <= 0 || numPrice <= 0) return;
+  // Al pulsar Intro (Enter) en una casilla, pasa a la siguiente sin guardar ni enviar el formulario
+  const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
+    if (e.key !== 'Enter') return;
+    const target = e.target as HTMLElement;
+    if (!target) return;
+    const tag = target.tagName.toLowerCase();
+    if (tag !== 'input' && tag !== 'select') return;
 
+    e.preventDefault();
+    const form = formRef.current;
+    if (!form) return;
+
+    const focusable = Array.from(
+      form.querySelectorAll<HTMLElement>(
+        'input:not([disabled]):not([type="hidden"]), select:not([disabled])'
+      )
+    ).filter(el => el.offsetParent !== null);
+
+    const idx = focusable.indexOf(target);
+    if (idx >= 0 && idx < focusable.length - 1) {
+      focusable[idx + 1].focus();
+    } else {
+      const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]:not([disabled])');
+      if (submitBtn) submitBtn.focus();
+    }
+  };
+
+  const validateAndOpenConfirm = () => {
+    if (!symbol.trim()) {
+      setValidationError('Falta rellenar el símbolo (Ticker) de la acción.');
+      return;
+    }
+    if (!company.trim()) {
+      setValidationError('Falta rellenar el nombre de la empresa.');
+      return;
+    }
+    if (numShares <= 0) {
+      setValidationError('Introduce una cantidad de acciones mayor que 0.');
+      return;
+    }
+    if (numPrice <= 0) {
+      setValidationError('Introduce un precio por acción mayor que 0.');
+      return;
+    }
     if (isOverSelling) {
+      setValidationError(`No puedes vender más de los ${maxSellableShares} títulos disponibles en cartera.`);
+      return;
+    }
+    const cleanDate = date.trim();
+    if (!/^\d{1,2}[/-]\d{1,2}[/-]\d{4}$/.test(cleanDate)) {
+      setValidationError('Introduce una fecha válida en formato DD/MM/AAAA.');
       return;
     }
 
+    setValidationError(null);
+    setShowConfirm(true);
+  };
+
+  const handleConfirmSave = () => {
     onSubmit({
       id: operationToEdit?.id,
       type,
@@ -214,18 +388,31 @@ export function NewOperationModal({
       price: numPrice,
       totalEUR,
       commissionEUR: numCommission,
-      date,
+      date: date.trim(),
       broker,
+      overrideBuyTotalEUR,
+      overrideBuyPrice,
     });
     // Limpiar formulario tras guardar para que la próxima vez salga sin datos anteriores
     handleClearForm();
     onClose();
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (showConfirm) {
+      handleConfirmSave();
+      return;
+    }
+    validateAndOpenConfirm();
+  };
+
   const handleModalClose = () => {
     handleClearForm();
     onClose();
   };
+
+  const commissionIsBlankOrZero = commissionEUR.trim() === '' || numCommission === 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
@@ -241,7 +428,13 @@ export function NewOperationModal({
               <ArrowUpRight className="w-5 h-5 text-amber-400" />
             )}
             <h3 className="text-lg font-bold text-white">
-              {isEditing
+              {showConfirm
+                ? type === 'Venta'
+                  ? 'Confirmar Venta'
+                  : 'Confirmar Compra'
+                : editingClosedPosition
+                ? 'Editar Venta de Posición Cerrada'
+                : isEditing
                 ? 'Editar Operación de Bolsa'
                 : type === 'Compra'
                 ? 'Nueva Compra de Acciones'
@@ -249,47 +442,189 @@ export function NewOperationModal({
             </h3>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleClearForm}
-              className="text-[11px] text-slate-300 hover:text-white px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors flex items-center gap-1 cursor-pointer"
-              title="Borrar todos los campos y empezar con el formulario en blanco"
-            >
-              <RotateCcw className="w-3 h-3 text-cyan-400" />
-              <span>Limpiar datos</span>
-            </button>
-            <button onClick={handleModalClose} className="text-slate-400 hover:text-white p-1 rounded-lg">
+            {!showConfirm && (
+              <button
+                type="button"
+                onClick={handleClearForm}
+                className="text-[11px] text-slate-300 hover:text-white px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors flex items-center gap-1 cursor-pointer"
+                title="Borrar todos los campos y empezar con el formulario en blanco"
+              >
+                <RotateCcw className="w-3 h-3 text-cyan-400" />
+                <span>Limpiar datos</span>
+              </button>
+            )}
+            <button onClick={handleModalClose} className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer">
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-          {/* Operation Type Switch */}
-          <div className="grid grid-cols-2 gap-3 p-1 bg-slate-950 rounded-xl border border-slate-800">
-            <button
-              type="button"
-              onClick={() => setType('Compra')}
-              className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                type === 'Compra'
-                  ? 'bg-emerald-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ArrowDownLeft className="w-4 h-4" /> COMPRA
-            </button>
-            <button
-              type="button"
-              onClick={() => setType('Venta')}
-              className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                type === 'Venta'
-                  ? 'bg-amber-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ArrowUpRight className="w-4 h-4" /> VENTA
-            </button>
+        {showConfirm ? (
+          <div className="p-6 space-y-4 overflow-y-auto animate-in fade-in duration-150">
+            <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-100 leading-relaxed">
+                <strong className="block text-amber-300 mb-0.5">
+                  Revisa los datos antes de guardar
+                </strong>
+                Comprueba que todas las casillas (cantidad, precio, comisión, broker y fecha) están correctas antes de confirmar.
+              </div>
+            </div>
+
+            <div className="bg-slate-950/80 border border-slate-800 rounded-xl divide-y divide-slate-800/80 text-xs">
+              <div className="flex items-center justify-between px-4 py-2.5">
+                <span className="text-slate-400">Operación</span>
+                <span
+                  className={`font-bold px-2 py-0.5 rounded-md ${
+                    type === 'Compra'
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                  }`}
+                >
+                  {type.toUpperCase()}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-2.5 gap-3">
+                <span className="text-slate-400">Valor</span>
+                <span className="text-white font-semibold text-right">
+                  {company.trim()} <span className="font-mono text-cyan-400">({symbol.trim().toUpperCase()})</span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-2.5">
+                <span className="text-slate-400">Cantidad de acciones</span>
+                <span className="text-white font-mono font-bold">{formatNumber(numShares, 0, 4)}</span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-2.5">
+                <span className="text-slate-400">
+                  {type === 'Compra' ? 'Precio de compra' : 'Precio de venta'}
+                </span>
+                <span className="text-white font-mono font-bold">{formatNumber(numPrice, 2, 4)} €</span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-2.5 gap-3">
+                <span className="text-slate-400">Comisión del broker</span>
+                <span
+                  className={`font-mono font-bold text-right ${
+                    commissionIsBlankOrZero ? 'text-amber-300' : 'text-white'
+                  }`}
+                >
+                  {formatEUR(numCommission)}
+                  {commissionIsBlankOrZero && (
+                    <span className="block text-[10px] font-sans font-normal text-amber-300/90">
+                      Sin comisión indicada
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-2.5 gap-3">
+                <span className="text-slate-400">Broker</span>
+                <span className="text-white font-medium text-right">{broker}</span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-2.5">
+                <span className="text-slate-400">Fecha de ejecución</span>
+                <span className="text-white font-mono font-semibold">{date.trim()}</span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900/60">
+                <span className="text-slate-300 font-medium">
+                  {type === 'Compra' ? 'Importe bruto compra' : 'Importe bruto venta'}
+                </span>
+                <span className={`font-mono font-bold text-sm ${type === 'Compra' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {formatEUR(totalEUR)}
+                </span>
+              </div>
+              {type === 'Compra' ? (
+                <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900/60">
+                  <span className="text-slate-300 font-medium">Total compra con comisión</span>
+                  <span className="font-mono font-bold text-sm text-emerald-300">
+                    {formatEUR(roundEUR(totalEUR + numCommission))}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900/60">
+                    <span className="text-slate-300 font-medium">Neto venta tras comisión</span>
+                    <span className="font-mono font-bold text-sm text-white">{formatEUR(netProceeds)}</span>
+                  </div>
+                  {effectiveCostBasis > 0 && (
+                    <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900/60">
+                      <span className="text-slate-300 font-medium">Coste compra (c/comisión)</span>
+                      <span className="font-mono font-semibold text-slate-200">{formatEUR(effectiveCostBasis)}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between px-4 py-3 bg-slate-900/90">
+                    <span className="text-slate-200 font-semibold">Resultado fiscal estimado</span>
+                    <span
+                      className={`font-mono font-bold text-sm ${
+                        estimatedGainEUR >= 0 ? 'text-emerald-400' : 'text-red-400'
+                      }`}
+                    >
+                      {estimatedGainEUR >= 0 ? `+${formatEUR(estimatedGainEUR)}` : formatEUR(estimatedGainEUR)}
+                      {effectiveCostBasis > 0 && (
+                        <> ({estimatedGainPercent >= 0 ? `+${estimatedGainPercent.toFixed(2)}` : estimatedGainPercent.toFixed(2)}%)</>
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="pt-2 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setShowConfirm(false)}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Volver y revisar</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSave}
+                className={`px-5 py-2.5 text-white rounded-xl text-xs font-bold transition-colors shadow-lg flex items-center gap-1.5 cursor-pointer ${
+                  type === 'Compra' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-amber-600 hover:bg-amber-500'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Confirmar y guardar</span>
+              </button>
+            </div>
           </div>
+        ) : (
+        <form ref={formRef} onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} noValidate className="p-6 space-y-4 overflow-y-auto">
+          {/* Operation Type Switch */}
+          {!editingClosedPosition && (
+            <div className="grid grid-cols-2 gap-3 p-1 bg-slate-950 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setType('Compra')}
+                className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  type === 'Compra'
+                    ? 'bg-emerald-600 text-white shadow-md'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <ArrowDownLeft className="w-4 h-4" /> COMPRA
+              </button>
+              <button
+                type="button"
+                onClick={() => setType('Venta')}
+                className={`py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  type === 'Venta'
+                    ? 'bg-amber-600 text-white shadow-md'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <ArrowUpRight className="w-4 h-4" /> VENTA
+              </button>
+            </div>
+          )}
+
+          {/* Mensaje de validación inline */}
+          {validationError && (
+            <div className="p-3 rounded-xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs flex items-center gap-2 font-semibold animate-in fade-in">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{validationError}</span>
+            </div>
+          )}
 
           {/* Selector rápido para Venta si hay acciones en cartera */}
           {type === 'Venta' && availablePositions.length > 0 && !isEditing && (
@@ -314,16 +649,16 @@ export function NewOperationModal({
           )}
 
           {/* Tarjeta de Asistente de Venta (Total o Parcial) */}
-          {type === 'Venta' && currentHolding && (
+          {type === 'Venta' && currentHolding && (!editingClosedPosition || isLinkedSaleOp) && (
             <div className="p-3.5 bg-gradient-to-r from-amber-950/40 via-slate-900 to-amber-950/40 border border-amber-500/40 rounded-xl space-y-2.5 animate-in fade-in">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                  <span className="text-slate-300 font-semibold">{currentHolding.company} ({currentHolding.symbol}):</span>
-                  <span className="text-amber-300 font-bold font-mono">{currentHolding.shares} títulos en cartera</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs">
+                <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
+                  <span className="text-slate-300 font-semibold truncate">{currentHolding.company} ({currentHolding.symbol}):</span>
+                  <span className="text-amber-300 font-bold font-mono whitespace-nowrap">{maxSellableShares} títulos disponibles</span>
                 </div>
-                <span className="text-[11px] text-slate-400">
-                  PMC con comisiones: <strong className="text-white font-mono">{formatNumber(effectivePmc)} €</strong>
+                <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                  PMC con comisiones: <strong className="text-white font-mono whitespace-nowrap">{formatNumber(effectivePmc)} €</strong>
                 </span>
               </div>
 
@@ -335,52 +670,52 @@ export function NewOperationModal({
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setShares(String(currentHolding.shares))}
+                    onClick={() => setShares(String(maxSellableShares))}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      numShares === currentHolding.shares
+                      numShares === maxSellableShares
                         ? 'bg-amber-500 text-slate-950 shadow-md ring-2 ring-amber-400/50'
                         : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40'
                     }`}
                   >
-                    Venta Total (100% · {currentHolding.shares} acc.)
+                    Venta Total (100% · {maxSellableShares} acc.)
                   </button>
-                  {currentHolding.shares >= 2 && (
+                  {maxSellableShares >= 2 && (
                     <button
                       type="button"
-                      onClick={() => setShares(String(Math.round(currentHolding.shares * 0.75)))}
+                      onClick={() => setShares(String(Math.round(maxSellableShares * 0.75)))}
                       className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        numShares === Math.round(currentHolding.shares * 0.75)
+                        numShares === Math.round(maxSellableShares * 0.75)
                           ? 'bg-amber-500 text-slate-950 shadow-md ring-2 ring-amber-400/50'
                           : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                       }`}
                     >
-                      Venta 75% ({Math.round(currentHolding.shares * 0.75)} acc.)
+                      Venta 75% ({Math.round(maxSellableShares * 0.75)} acc.)
                     </button>
                   )}
-                  {currentHolding.shares >= 2 && (
+                  {maxSellableShares >= 2 && (
                     <button
                       type="button"
-                      onClick={() => setShares(String(Math.floor(currentHolding.shares / 2)))}
+                      onClick={() => setShares(String(Math.floor(maxSellableShares / 2)))}
                       className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        numShares === Math.floor(currentHolding.shares / 2)
+                        numShares === Math.floor(maxSellableShares / 2)
                           ? 'bg-amber-500 text-slate-950 shadow-md ring-2 ring-amber-400/50'
                           : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                       }`}
                     >
-                      Venta 50% ({Math.floor(currentHolding.shares / 2)} acc.)
+                      Venta 50% ({Math.floor(maxSellableShares / 2)} acc.)
                     </button>
                   )}
-                  {currentHolding.shares >= 4 && (
+                  {maxSellableShares >= 4 && (
                     <button
                       type="button"
-                      onClick={() => setShares(String(Math.floor(currentHolding.shares / 4)))}
+                      onClick={() => setShares(String(Math.floor(maxSellableShares / 4)))}
                       className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        numShares === Math.floor(currentHolding.shares / 4)
+                        numShares === Math.floor(maxSellableShares / 4)
                           ? 'bg-amber-500 text-slate-950 shadow-md ring-2 ring-amber-400/50'
                           : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                       }`}
                     >
-                      Venta 25% ({Math.floor(currentHolding.shares / 4)} acc.)
+                      Venta 25% ({Math.floor(maxSellableShares / 4)} acc.)
                     </button>
                   )}
                 </div>
@@ -393,7 +728,7 @@ export function NewOperationModal({
               {isOverSelling && (
                 <div className="p-2 rounded-lg bg-red-950/80 border border-red-500/50 text-red-300 text-xs flex items-center gap-1.5 font-semibold">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>No puedes vender más de los {currentHolding.shares} títulos que tienes en cartera.</span>
+                  <span>No puedes vender más de los {maxSellableShares} títulos que tienes disponibles.</span>
                 </div>
               )}
 
@@ -401,9 +736,34 @@ export function NewOperationModal({
               {numShares > 0 && numPrice > 0 && !isOverSelling && (
                 <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
                   <span className="text-slate-400">Resultado fiscal estimado:</span>
-                  <span className={`font-mono font-bold text-sm ${estimatedGainEUR >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                  <span className={`font-mono font-bold text-sm whitespace-nowrap ${estimatedGainEUR >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                     {estimatedGainEUR >= 0 ? `+${formatEUR(estimatedGainEUR)}` : formatEUR(estimatedGainEUR)}
                     {' '}({estimatedGainPercent >= 0 ? `+${estimatedGainPercent.toFixed(2)}` : estimatedGainPercent.toFixed(2)}%)
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Resumen para edición de posición cerrada sin acciones abiertas en cartera */}
+          {type === 'Venta' && editingClosedPosition && (!currentHolding || !isLinkedSaleOp) && (
+            <div className="p-3.5 bg-gradient-to-r from-cyan-950/40 via-slate-900 to-cyan-950/40 border border-cyan-500/40 rounded-xl space-y-2 animate-in fade-in text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-cyan-300 font-semibold">
+                  Posición cerrada: {company || editingClosedPosition.company} ({symbol || editingClosedPosition.symbol})
+                </span>
+                <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                  Coste compra: <strong className="text-white font-mono whitespace-nowrap">{formatEUR(effectiveCostBasis)}</strong>
+                </span>
+              </div>
+              {numShares > 0 && numPrice > 0 && (
+                <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Resultado fiscal estimado:</span>
+                  <span className={`font-mono font-bold text-sm whitespace-nowrap ${estimatedGainEUR >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {estimatedGainEUR >= 0 ? `+${formatEUR(estimatedGainEUR)}` : formatEUR(estimatedGainEUR)}
+                    {effectiveCostBasis > 0 && (
+                      <> ({estimatedGainPercent >= 0 ? `+${estimatedGainPercent.toFixed(2)}` : estimatedGainPercent.toFixed(2)}%)</>
+                    )}
                   </span>
                 </div>
               )}
@@ -447,9 +807,9 @@ export function NewOperationModal({
                 <label className="text-xs font-semibold text-slate-300">
                   Cantidad de Acciones
                 </label>
-                {currentHolding && type === 'Venta' && (
+                {currentHolding && type === 'Venta' && (!editingClosedPosition || isLinkedSaleOp) && (
                   <span className="text-[11px] text-amber-400/90 font-mono">
-                    Máx: {currentHolding.shares}
+                    Máx: {maxSellableShares}
                   </span>
                 )}
               </div>
@@ -458,7 +818,7 @@ export function NewOperationModal({
                 inputMode="decimal"
                 value={shares}
                 onChange={handleDecimalChange(setShares)}
-                placeholder={currentHolding && type === 'Venta' ? `Máx. ${currentHolding.shares}` : 'Ej. 50'}
+                placeholder={currentHolding && type === 'Venta' && (!editingClosedPosition || isLinkedSaleOp) ? `Máx. ${maxSellableShares}` : 'Ej. 50'}
                 required
                 className={`w-full bg-slate-950 border rounded-xl px-3 py-2 text-sm text-white focus:outline-none font-mono ${
                   isOverSelling ? 'border-red-500 focus:border-red-400' : 'border-slate-700 focus:border-blue-500'
@@ -523,19 +883,42 @@ export function NewOperationModal({
             </div>
           </div>
 
-          {/* Date */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
-              Fecha de Ejecución (DD/MM/AAAA)
-            </label>
-            <input
-              type="text"
-              value={date}
-              onChange={e => setDate(e.target.value)}
-              placeholder="DD/MM/AAAA"
-              required
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 font-mono"
-            />
+          {/* Date (y Precio compra ref. al editar una posición cerrada) */}
+          <div className={editingClosedPosition && type === 'Venta' ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : ''}>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Fecha de Ejecución (DD/MM/AAAA)
+              </label>
+              <input
+                type="text"
+                value={date}
+                onChange={e => {
+                  setDate(e.target.value);
+                  if (validationError) setValidationError(null);
+                }}
+                placeholder="DD/MM/AAAA"
+                required
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 font-mono"
+              />
+            </div>
+            {editingClosedPosition && type === 'Venta' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Precio compra ref. c/com (€)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={buyPriceOverride}
+                  onChange={handleDecimalChange(setBuyPriceOverride)}
+                  placeholder="Opcional"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-500 font-mono"
+                />
+                <span className="text-[10px] text-slate-500 block mt-0.5">
+                  Coste de compra de referencia para el cálculo
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Total Preview */}
@@ -617,8 +1000,13 @@ export function NewOperationModal({
             );
           })()}
 
+          {/* Hint de teclado */}
+          <p className="text-[10px] text-slate-500 text-center">
+            Pulsa <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono">Intro</kbd> para pasar a la siguiente casilla. Se pedirá confirmación antes de guardar.
+          </p>
+
           {/* Buttons */}
-          <div className="pt-2 flex items-center justify-end gap-3 shrink-0">
+          <div className="pt-1 flex items-center justify-end gap-3 shrink-0">
             <button
               type="button"
               onClick={handleModalClose}
@@ -652,6 +1040,7 @@ export function NewOperationModal({
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

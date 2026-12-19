@@ -7,6 +7,7 @@ interface ClosedPortfolioViewProps {
   closedPositions: ClosedPosition[];
   operations?: Operation[];
   onUpdateClosedPosition?: (updated: ClosedPosition) => void;
+  onEditClosedPosition?: (item: ClosedPosition) => void;
   onDeleteClosedPosition?: (id: string) => void;
   onOpenPrintReport?: (
     type: 'closed' | 'full' | 'annual' | 'tax',
@@ -29,6 +30,7 @@ export function ClosedPortfolioView({
   closedPositions,
   operations,
   onUpdateClosedPosition,
+  onEditClosedPosition,
   onDeleteClosedPosition,
   onOpenPrintReport,
 }: ClosedPortfolioViewProps) {
@@ -65,6 +67,10 @@ export function ClosedPortfolioView({
 
 
   const handleOpenEdit = (item: ClosedPosition) => {
+    if (onEditClosedPosition) {
+      onEditClosedPosition(item);
+      return;
+    }
     const metrics = getClosedItemMetrics(item);
     setEditingItem(item);
     setEditSymbol(item.symbol);
@@ -668,7 +674,7 @@ export function ClosedPortfolioView({
                           <button
                             onClick={() => handleOpenEdit(item)}
                             className="p-1.5 text-slate-400 hover:text-cyan-400 hover:bg-cyan-500/10 rounded-lg transition-colors cursor-pointer"
-                            title="Editar resultado de esta posición cerrada"
+                            title="Editar operación de venta completa"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
