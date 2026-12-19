@@ -183,41 +183,128 @@ export default function App() {
   const [closedPositions, setClosedPositions] = useState<ClosedPosition[]>(() => {
     const saved = localStorage.getItem('cartera_closed_positions');
     const raw: ClosedPosition[] = saved ? JSON.parse(saved) : INITIAL_CLOSED_POSITIONS;
-    return raw.map((c: ClosedPosition) => {
+
+    // Corrección única de las 5 operaciones históricas de 2026 donde la comisión de venta (1,00 €)
+    // se estaba reflejando en Total compra en lugar de descontarse en Total venta.
+    const HISTORICAL_2026_FIXES: Record<
+      string,
+      {
+        shares: number;
+        totalBuyEUR: number;
+        totalSaleEUR: number;
+        buyPrice: number;
+        resultEUR: number;
+        resultPercent: number;
+      }
+    > = {
+      ORLY: {
+        shares: 185,
+        totalBuyEUR: 14784.90,
+        totalSaleEUR: 14207.00,
+        buyPrice: 79.92,
+        resultEUR: -577.90,
+        resultPercent: -3.91,
+      },
+      NTGY: {
+        shares: 545,
+        totalBuyEUR: 14944.53,
+        totalSaleEUR: 14343.40,
+        buyPrice: 27.42,
+        resultEUR: -601.13,
+        resultPercent: -4.02,
+      },
+      BBAI: {
+        shares: 2475,
+        totalBuyEUR: 15034.60,
+        totalSaleEUR: 8099.68,
+        buyPrice: 6.07,
+        resultEUR: -6934.92,
+        resultPercent: -46.13,
+      },
+      ORCL: {
+        shares: 55,
+        totalBuyEUR: 8027.70,
+        totalSaleEUR: 7715.50,
+        buyPrice: 145.96,
+        resultEUR: -312.20,
+        resultPercent: -3.89,
+      },
+      SAN: {
+        shares: 745,
+        totalBuyEUR: 8003.37,
+        totalSaleEUR: 8027.12,
+        buyPrice: 10.74,
+        resultEUR: 23.75,
+        resultPercent: 0.30,
+      },
+    };
+
+    const migrationKey = 'cartera_closed_2026_comm_fix_v1';
+    const alreadyMigrated = localStorage.getItem(migrationKey) === '1';
+
+    const normalized = raw.map((c: ClosedPosition) => {
+      const sym = (c.symbol || '').toUpperCase();
+      const fix = HISTORICAL_2026_FIXES[sym];
+
+      if (fix && c.year === 2026 && c.shares === fix.shares) {
+        const grossSale = Number((c.shares * c.salePrice).toFixed(2));
+        const needsFix =
+          !alreadyMigrated ||
+          typeof c.totalSaleEUR !== 'number' ||
+          c.totalSaleEUR <= 0 ||
+          Math.abs(c.totalSaleEUR - grossSale) < 0.02 ||
+          (typeof c.totalBuyEUR === 'number' && Math.abs(c.totalBuyEUR - (fix.totalBuyEUR + 1)) < 0.05);
+
+        if (needsFix) {
+          return {
+            ...c,
+            buyPrice: fix.buyPrice,
+            totalBuyEUR: fix.totalBuyEUR,
+            totalSaleEUR: fix.totalSaleEUR,
+            resultEUR: fix.resultEUR,
+            resultPercent: fix.resultPercent,
+          };
+        }
+      }
+
       // Ajuste ORLY (-577,90)
       const is576Match =
         (typeof c.resultEUR === 'number' && Math.abs(Math.abs(c.resultEUR) - 576.35) < 1.5) ||
         (typeof c.resultEUR === 'number' && Math.abs(c.resultEUR - (-576.35)) < 1.5) ||
         (typeof c.resultEUR === 'number' && Math.abs(Math.abs(c.resultEUR) - 576.00) < 1.0) ||
-        (c.symbol && c.symbol.toUpperCase() === 'ORLY');
-      if (is576Match) {
+        sym === 'ORLY';
+      if (is576Match && c.shares === 185) {
         return {
           ...c,
           resultEUR: -577.90,
-          resultPercent:
-            c.buyPrice && c.buyPrice > 0
-              ? Number(((-577.90 / (c.buyPrice * c.shares)) * 100).toFixed(2))
-              : c.resultPercent,
+          resultPercent: -3.91,
         };
       }
 
       // Ajuste exacto NATURGY (-601,13 en lugar de -600,50 por redondeo)
       const isNtgyMatch =
-        (c.symbol && c.symbol.toUpperCase() === 'NTGY') ||
+        sym === 'NTGY' ||
         (c.company && c.company.toUpperCase().includes('NATURGY'));
       if (isNtgyMatch && typeof c.resultEUR === 'number' && Math.abs(c.resultEUR - (-600.50)) < 2.0) {
         return {
           ...c,
           resultEUR: -601.13,
-          resultPercent:
-            c.buyPrice && c.buyPrice > 0
-              ? Number(((-601.13 / (c.buyPrice * c.shares)) * 100).toFixed(2))
-              : c.resultPercent,
+          resultPercent: -4.02,
         };
       }
 
       return c;
     });
+
+    if (!alreadyMigrated) {
+      try {
+        localStorage.setItem(migrationKey, '1');
+      } catch {
+        // Ignorar si el almacenamiento está restringido
+      }
+    }
+
+    return normalized;
   });
 
 
