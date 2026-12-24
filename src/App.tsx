@@ -2040,6 +2040,18 @@ export default function App() {
                 onUpdateClosedPosition={handleUpdateClosedPosition}
                 onEditClosedPosition={handleStartEditClosedPosition}
                 onDeleteClosedPosition={handleDeleteClosedPosition}
+                onRegisterDividend={item => {
+                  setEditingDividend(null);
+                  setPrefilledDividendData({
+                    symbol: item.symbol,
+                    company: item.company,
+                    shares: item.shares,
+                    totalPortfolioShares: item.shares,
+                    purchasesCount: 1,
+                    isLocked: true,
+                  });
+                  setIsNewDivOpen(true);
+                }}
                 onOpenPrintReport={handleOpenPrintReport}
               />
             )}
@@ -2228,6 +2240,7 @@ export default function App() {
         }}
         onSubmit={handleSaveDividend}
         availablePositions={positions}
+        closedPositions={closedPositions}
         operations={operations}
         prefilledData={prefilledDividendData}
         dividendToEdit={editingDividend}

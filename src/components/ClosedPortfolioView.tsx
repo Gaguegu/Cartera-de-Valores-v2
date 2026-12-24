@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { ClosedPosition, Operation } from '../types/portfolio';
 import { formatEUR, formatNumber, formatPercent, downloadCSV, getAvailableFiscalYears, parseDateToTimestamp, getClosedItemMetrics } from '../utils/formatters';
-import { Download, TrendingUp, Calendar, Pencil, Trash2, X, Check, Calculator, Printer, Search, ArrowUpDown, ArrowUp } from 'lucide-react';
+import { Download, TrendingUp, Calendar, Pencil, Trash2, X, Check, Calculator, Printer, Search, ArrowUpDown, ArrowUp, Coins } from 'lucide-react';
 
 interface ClosedPortfolioViewProps {
   closedPositions: ClosedPosition[];
@@ -9,6 +9,7 @@ interface ClosedPortfolioViewProps {
   onUpdateClosedPosition?: (updated: ClosedPosition) => void;
   onEditClosedPosition?: (item: ClosedPosition) => void;
   onDeleteClosedPosition?: (id: string) => void;
+  onRegisterDividend?: (item: ClosedPosition) => void;
   onOpenPrintReport?: (
     type: 'closed' | 'full' | 'annual' | 'tax',
     options?: { charts?: boolean; dividends?: boolean; closed?: boolean; year?: number | string; searchFilter?: string }
@@ -32,6 +33,7 @@ export function ClosedPortfolioView({
   onUpdateClosedPosition,
   onEditClosedPosition,
   onDeleteClosedPosition,
+  onRegisterDividend,
   onOpenPrintReport,
 }: ClosedPortfolioViewProps) {
   // Años dinámicos: incluye automáticamente 2026, 2025, el año actual y cualquier operación futura
@@ -460,9 +462,19 @@ export function ClosedPortfolioView({
 
                 {/* Acciones para móvil */}
                 <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-800/60">
+                  {onRegisterDividend && (
+                    <button
+                      onClick={() => onRegisterDividend(item)}
+                      className="py-1.5 px-2.5 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-500/30 text-xs font-semibold rounded-lg flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                      title="Registrar dividendo de este valor vendido"
+                    >
+                      <Coins className="w-3.5 h-3.5" />
+                      <span>Dividendo</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => handleOpenEdit(item)}
-                    className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors"
+                    className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     <span>Editar</span>
@@ -671,6 +683,15 @@ export function ClosedPortfolioView({
                       {/* Acción */}
                       <td className="py-3.5 px-3 text-center">
                         <div className="flex items-center justify-center gap-1">
+                          {onRegisterDividend && (
+                            <button
+                              onClick={() => onRegisterDividend(item)}
+                              className="p-1.5 text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-lg transition-colors cursor-pointer"
+                              title="Registrar dividendo de este valor vendido"
+                            >
+                              <Coins className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleOpenEdit(item)}
                             className="p-1.5 text-slate-400 hover:text-cyan-400 hover:bg-cyan-500/10 rounded-lg transition-colors cursor-pointer"

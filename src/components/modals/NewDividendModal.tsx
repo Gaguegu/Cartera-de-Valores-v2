@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { StockPosition, Operation, DividendRecord } from '../../types/portfolio';
+import React, { useState, useEffect, useMemo } from 'react';
+import { StockPosition, ClosedPosition, Operation, DividendRecord } from '../../types/portfolio';
 import { formatEUR, formatNumber, parseYearFromDate, roundEUR } from '../../utils/formatters';
 import {
   X,
@@ -49,6 +49,7 @@ interface NewDividendModalProps {
   onClose: () => void;
   onSubmit: (dividendData: DividendSubmitData) => void;
   availablePositions: StockPosition[];
+  closedPositions?: ClosedPosition[];
   operations?: Operation[];
   prefilledData?: PrefilledDividendInfo | null;
   dividendToEdit?: DividendRecord | null;
@@ -59,6 +60,7 @@ export function NewDividendModal({
   onClose,
   onSubmit,
   availablePositions,
+  closedPositions = [],
   operations = [],
   prefilledData,
   dividendToEdit,
@@ -68,8 +70,9 @@ export function NewDividendModal({
   // Tab: 'foreign' (Trade Republic, IBKR, Degiro) or 'directEUR' (Spanish / Direct EUR)
   const [activeTab, setActiveTab] = useState<'foreign' | 'directEUR'>('foreign');
 
-  const [symbol, setSymbol] = useState(availablePositions[0]?.symbol || 'MSFT');
-  const [company, setCompany] = useState(availablePositions[0]?.company || 'Microsoft');
+  const [symbol, setSymbol] = useState(availablePositions[0]?.symbol || closedPositions[0]?.symbol || 'MSFT');
+  const [company, setCompany] = useState(availablePositions[0]?.company || closedPositions[0]?.company || 'Microsoft');
+  const [isCustomAsset, setIsCustomAsset] = useState(false);
   const [date, setDate] = useState<string>(new Date().toLocaleDateString('es-ES'));
 
   // Shares management
@@ -119,21 +122,43 @@ export function NewDividendModal({
     return SPANISH_SYMBOLS.includes(symStr) || countryStr === 'ESPAÑA' || countryStr === 'ES' || countryStr === 'SPAIN';
   };
 
-  // Helper to find matching position & purchases
+  // Valores únicos de Cartera Cerrada que no estén ya abiertos en Cartera Actual
+  const uniqueClosedAssets = useMemo(() => {
+    const openSymbols = new Set(availablePositions.map(p => p.symbol.toUpperCase()));
+    const seen = new Map<string, ClosedPosition>();
+    closedPositions.forEach(c => {
+      const sym = (c.symbol || '').toUpperCase();
+      if (!sym || openSymbols.has(sym)) return;
+      // Conservar la venta más reciente o la primera encontrada
+      if (!seen.has(sym)) {
+        seen.set(sym, c);
+      }
+    });
+    return Array.from(seen.values());
+  }, [availablePositions, closedPositions]);
+
+  // Helper to find matching position, closed position & purchases
   const getSymbolMeta = (targetSymbol: string) => {
+    const upper = targetSymbol.toUpperCase();
     const matchPos = availablePositions.find(
-      p => p.symbol.toUpperCase() === targetSymbol.toUpperCase()
+      p => p.symbol.toUpperCase() === upper
     );
+    const matchClosed = !matchPos
+      ? closedPositions.find(c => c.symbol.toUpperCase() === upper)
+      : undefined;
     const purchases = operations.filter(
-      op => op.symbol.toUpperCase() === targetSymbol.toUpperCase() && op.type === 'Compra'
+      op => op.symbol.toUpperCase() === upper && op.type === 'Compra'
     );
     const totalSharesInPortfolio = matchPos
       ? matchPos.shares
+      : matchClosed
+      ? matchClosed.shares
       : purchases.reduce((acc, p) => acc + (p.shares || 0), 0);
     const purchasesCount = purchases.length || (totalSharesInPortfolio > 0 ? 1 : 0);
 
     return {
       matchPos,
+      matchClosed,
       purchases,
       totalSharesInPortfolio,
       purchasesCount,
@@ -146,6 +171,11 @@ export function NewDividendModal({
 
     if (dividendToEdit) {
       // MODE EDIT: load the saved data of this specific dividend
+      const editSymUpper = dividendToEdit.symbol.toUpperCase();
+      const existsInLists =
+        availablePositions.some(p => p.symbol.toUpperCase() === editSymUpper) ||
+        uniqueClosedAssets.some(c => c.symbol.toUpperCase() === editSymUpper);
+      setIsCustomAsset(!existsInLists);
       setSymbol(dividendToEdit.symbol);
       setCompany(dividendToEdit.company);
       setDate(dividendToEdit.date);
@@ -182,8 +212,17 @@ export function NewDividendModal({
     }
 
     // MODE NEW DIVIDEND: START COMPLETELY CLEAN / SIN DATOS
-    const targetSymbol = prefilledData?.symbol || availablePositions[0]?.symbol || 'MSFT';
-    const targetCompany = prefilledData?.company || availablePositions[0]?.company || 'Microsoft';
+    setIsCustomAsset(false);
+    const targetSymbol =
+      prefilledData?.symbol ||
+      availablePositions[0]?.symbol ||
+      uniqueClosedAssets[0]?.symbol ||
+      'MSFT';
+    const targetCompany =
+      prefilledData?.company ||
+      availablePositions[0]?.company ||
+      uniqueClosedAssets[0]?.company ||
+      'Microsoft';
     setSymbol(targetSymbol);
     setCompany(targetCompany);
 
@@ -194,7 +233,10 @@ export function NewDividendModal({
     const singleOpShares = prefilledData?.shares ?? 0;
     const purchasesCount = prefilledData?.purchasesCount ?? meta.purchasesCount;
 
-    let initialShares = totalPortfolioShares > 0 ? totalPortfolioShares : (meta.matchPos?.shares || 0);
+    let initialShares =
+      totalPortfolioShares > 0
+        ? totalPortfolioShares
+        : meta.matchPos?.shares || meta.matchClosed?.shares || 0;
     let initialSource: 'portfolio' | 'single' | 'custom' = 'portfolio';
 
     if (totalPortfolioShares > 0) {
@@ -560,11 +602,68 @@ export function NewDividendModal({
                   </div>
                   <Lock className="w-3.5 h-3.5 text-emerald-400" />
                 </div>
+              ) : isCustomAsset ? (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={symbol}
+                      onChange={e => {
+                        const sym = e.target.value.toUpperCase();
+                        setSymbol(sym);
+                        if (sym.length >= 2) {
+                          setActiveTab(isSpanishStock(undefined, sym) ? 'directEUR' : 'foreign');
+                        }
+                      }}
+                      placeholder="Ticker"
+                      required
+                      className="col-span-1 bg-slate-950 border border-cyan-500/60 rounded-xl px-2.5 py-2 text-sm text-white uppercase font-mono focus:outline-none focus:border-cyan-400"
+                    />
+                    <input
+                      type="text"
+                      value={company}
+                      onChange={e => setCompany(e.target.value)}
+                      placeholder="Nombre empresa"
+                      required
+                      className="col-span-2 bg-slate-950 border border-cyan-500/60 rounded-xl px-2.5 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  {(availablePositions.length > 0 || uniqueClosedAssets.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCustomAsset(false);
+                        const firstOpen = availablePositions[0];
+                        const firstClosed = uniqueClosedAssets[0];
+                        if (firstOpen) {
+                          setSymbol(firstOpen.symbol);
+                          setCompany(firstOpen.company);
+                          setSharesCount(firstOpen.shares);
+                          setActiveTab(isSpanishStock(firstOpen.country, firstOpen.symbol) ? 'directEUR' : 'foreign');
+                        } else if (firstClosed) {
+                          setSymbol(firstClosed.symbol);
+                          setCompany(firstClosed.company);
+                          setSharesCount(firstClosed.shares);
+                          setActiveTab(isSpanishStock(undefined, firstClosed.symbol) ? 'directEUR' : 'foreign');
+                        }
+                      }}
+                      className="text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                    >
+                      ← Volver a la lista de valores (cartera actual y cerrada)
+                    </button>
+                  )}
+                </div>
               ) : (
                 <select
                   value={symbol}
                   onChange={e => {
                     const sym = e.target.value;
+                    if (sym === '__CUSTOM__') {
+                      setIsCustomAsset(true);
+                      setSymbol('');
+                      setCompany('');
+                      return;
+                    }
                     setSymbol(sym);
                     const meta = getSymbolMeta(sym);
                     if (meta.matchPos) {
@@ -572,17 +671,38 @@ export function NewDividendModal({
                       const isForeign = !isSpanishStock(meta.matchPos.country, sym);
                       setActiveTab(isForeign ? 'foreign' : 'directEUR');
                       if (meta.totalSharesInPortfolio > 0) {
-                        setSharesCount(meta.totalSharesInPortfolio);
+                        handleSharesCountChange(meta.totalSharesInPortfolio, 'portfolio');
+                      }
+                    } else if (meta.matchClosed) {
+                      setCompany(meta.matchClosed.company);
+                      const isForeign = !isSpanishStock(undefined, sym);
+                      setActiveTab(isForeign ? 'foreign' : 'directEUR');
+                      if (meta.matchClosed.shares > 0) {
+                        handleSharesCountChange(meta.matchClosed.shares, 'single');
                       }
                     }
                   }}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 cursor-pointer"
                 >
-                  {availablePositions.map(p => (
-                    <option key={p.id} value={p.symbol}>
-                      {p.symbol} - {p.company} ({p.shares} acc. · {p.country})
-                    </option>
-                  ))}
+                  {availablePositions.length > 0 && (
+                    <optgroup label="Cartera actual (en cartera)">
+                      {availablePositions.map(p => (
+                        <option key={p.id} value={p.symbol}>
+                          {p.symbol} - {p.company} ({p.shares} acc. · {p.country})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {uniqueClosedAssets.length > 0 && (
+                    <optgroup label="Cartera cerrada (valores vendidos)">
+                      {uniqueClosedAssets.map(c => (
+                        <option key={c.id} value={c.symbol}>
+                          {c.symbol} - {c.company} ({c.shares} acc. vendidas · Cerrada)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <option value="__CUSTOM__">+ Otro valor (escribir manualmente)...</option>
                 </select>
               )}
             </div>
